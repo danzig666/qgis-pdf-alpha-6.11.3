@@ -878,6 +878,27 @@ void QPdfEngine::drawPolygon(const QPointF *points, int pointCount, PolygonDrawM
     d->hasBrush = hb;
 }
 
+// Returns the effective stroke alpha (0..254) when the current pen can be
+// written as a native PDF stroke with a constant stroke alpha, or -1 when the
+// generic outline path must be used (patterned/gradient pens, cosmetic or
+// zero-width pens, pen combined with a brush, PDF/A-1b, opaque pens).
+static int qt_pdf_nativeStrokeAlpha(const QPdfEnginePrivate *d)
+{
+    if (!d->hasPen || d->hasBrush)
+        return -1;
+    if (d->pdfVersion == QPdfEngine::Version_A1b)
+        return -1;
+    const QBrush penBrush = d->pen.brush();
+    if (penBrush.style() != Qt::SolidPattern)
+        return -1;
+    if (d->stroker.cosmeticPen || d->pen.widthF() < 0.0001)
+        return -1;
+    const int alpha = qRound(penBrush.color().alpha() * d->opacity);
+    if (alpha >= 255)
+        return -1;
+    return qMax(alpha, 0);
+}
+
 void QPdfEngine::drawPath (const QPainterPath &p)
 {
     Q_D(QPdfEngine);
@@ -891,6 +912,28 @@ void QPdfEngine::drawPath (const QPainterPath &p)
         // draw strokes natively in this case for better output
         *d->currentPage << QPdf::generatePath(p, d->needsTransform ? d->stroker.matrix : QTransform(),
                                               d->hasBrush ? QPdf::FillAndStrokePath : QPdf::StrokePath);
+    } else if (const int strokeAlpha = qt_pdf_nativeStrokeAlpha(d); strokeAlpha >= 0) {
+        // A solid, semi-transparent pen without a brush: emit a native PDF stroke
+        // with a constant stroke alpha (/CA) instead of filling the outline that
+        // QPdf::Stroker generates. A single "S" operator is composited as one
+        // shape (ISO 32000-1, 11.7.4.4), so self-overlapping parts of the path
+        // do not accumulate opacity (QTBUG-37101). Everything is wrapped in
+        // q/Q, so neither the alpha nor the pen state leaks into later output.
+        if (strokeAlpha == 0)
+            return;
+        *d->currentPage << "q\n";
+        if (!d->stroker.matrix.isIdentity())
+            *d->currentPage << QPdf::generateMatrix(d->stroker.matrix);
+        const int stateObject = d->addConstantAlphaObject(255, strokeAlpha);
+        *d->currentPage << "/GState" << stateObject << "gs\n";
+        const QPen savedPen = d->pen;
+        QColor opaqueColor = savedPen.color();
+        opaqueColor.setAlpha(255);
+        d->pen.setColor(opaqueColor);
+        setPen();
+        d->pen = savedPen;
+        *d->currentPage << QPdf::generatePath(p, QTransform(), QPdf::StrokePath);
+        *d->currentPage << "Q\n";
     } else {
         if (d->hasBrush)
             *d->currentPage << QPdf::generatePath(p, d->stroker.matrix, QPdf::FillPath);
