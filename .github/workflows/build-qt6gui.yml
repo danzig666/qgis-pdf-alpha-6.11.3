@@ -1,0 +1,167 @@
+# Builds a patched Qt6Gui.dll that is a drop-in replacement for the one in
+# an OSGeo4W / QGIS 4.x installation, and publishes it as a GitHub release.
+#
+# The upstream qtbase tag given by `qt_version` is cloned fresh and the
+# patches in qgis-pdf/patches are applied, so updating to a new Qt (when a
+# new QGIS ships one) is just a matter of running this workflow with the new
+# version. The build uses the same configure flags as the OSGeo4W qt6 recipe
+# (https://github.com/jef-n/OSGeo4W/blob/master/src/qt6/osgeo4w/package.sh)
+# and the same OSGeo4W zlib/libpng/freetype/libjpeg-turbo packages, then
+# verifies that the result can replace the official DLL on its own.
+
+name: Build patched Qt6Gui.dll
+
+on:
+  workflow_dispatch:
+    inputs:
+      qt_version:
+        description: "Qt version (qtbase tag without the leading v), must match the OSGeo4W qt6-libs package"
+        default: "6.11.3"
+        required: true
+      osgeo4w_qt_release:
+        description: "OSGeo4W qt6 package release number (the -N in qt6-libs-6.11.3-N)"
+        default: "1"
+        required: true
+      release:
+        description: "Publish a GitHub release"
+        type: boolean
+        default: true
+  push:
+    branches: [qgis-pdf-alpha]
+    paths:
+      - "qgis-pdf/patches/**"
+      - "qgis-pdf/ci/**"
+      - ".github/workflows/build-qt6gui.yml"
+
+permissions:
+  contents: write
+
+env:
+  QT_VERSION: ${{ inputs.qt_version || '6.11.3' }}
+  O4W_QT_REL: ${{ inputs.osgeo4w_qt_release || '1' }}
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - name: Checkout patches and scripts
+        uses: actions/checkout@v4
+        with:
+          path: repo
+          sparse-checkout: |
+            qgis-pdf
+            .github
+
+      - name: MSVC environment (x64)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Tools
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip pefile ninja cmake
+          cl 2>&1 | Select-Object -First 1
+          cmake --version | Select-Object -First 1
+          ninja --version
+
+      - name: Fetch OSGeo4W packages
+        shell: pwsh
+        run: |
+          $qt = "$env:QT_VERSION-$env:O4W_QT_REL"
+          python repo/qgis-pdf/ci/fetch_osgeo4w.py --dest deps/o4w `
+            zlib zlib-devel libpng libpng-devel freetype freetype-devel `
+            libjpeg-turbo libjpeg-turbo-devel
+          python repo/qgis-pdf/ci/fetch_osgeo4w.py --dest deps/qt6devel "qt6-devel=$qt"
+          python repo/qgis-pdf/ci/fetch_osgeo4w.py --dest deps/qt6libs "qt6-libs=$qt"
+          Get-Content deps/o4w/osgeo4w-packages.txt, deps/qt6devel/osgeo4w-packages.txt, deps/qt6libs/osgeo4w-packages.txt
+
+      - name: Clone qtbase and apply patches
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch "v$env:QT_VERSION" https://github.com/qt/qtbase.git src
+          Get-ChildItem repo/qgis-pdf/patches/*.patch | Sort-Object Name | ForEach-Object {
+            Write-Host "Applying $($_.Name)"
+            git -C src apply --verbose $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "patch $($_.Name) does not apply to v$env:QT_VERSION" }
+          }
+          git -C src diff --stat
+
+      - name: Configure (OSGeo4W-compatible flags)
+        shell: cmd
+        run: |
+          set O4W=%GITHUB_WORKSPACE%\deps\o4w
+          set INCLUDE=%O4W%\include;%INCLUDE%
+          set LIB=%O4W%\lib;%LIB%
+          set PATH=%O4W%\bin;%PATH%
+          set CMAKE_INCLUDE_PATH=%O4W:\=/%/include
+          set CMAKE_LIBRARY_PATH=%O4W:\=/%/lib
+          mkdir build && cd build
+          call ..\src\configure.bat -prefix "%GITHUB_WORKSPACE%\install" -release -force-debug-info ^
+            -nomake tests -nomake examples ^
+            -system-libpng -system-libjpeg -system-zlib -system-freetype -qt-sqlite ^
+            -- -DCMAKE_PREFIX_PATH=%O4W:\=/%
+          if errorlevel 1 exit /b 1
+
+      - name: Compare Qt feature configuration with OSGeo4W qt6-devel
+        shell: pwsh
+        run: python repo/qgis-pdf/ci/compare_config.py build deps/qt6devel/apps/qt6/include $env:QT_VERSION
+
+      - name: Build Gui target
+        shell: cmd
+        run: |
+          set O4W=%GITHUB_WORKSPACE%\deps\o4w
+          set PATH=%O4W%\bin;%PATH%
+          cmake --build build --target Gui --parallel
+          if errorlevel 1 exit /b 1
+
+      - name: Drop-in compatibility check against official Qt6Gui.dll
+        shell: pwsh
+        run: |
+          python repo/qgis-pdf/tools/dllcheck.py `
+            deps/qt6libs/apps/qt6/bin/Qt6Gui.dll build/bin/Qt6Gui.dll deps/qt6libs/apps/qt6/bin/Qt6Core.dll
+
+      - name: Package
+        id: pkg
+        shell: pwsh
+        run: |
+          $tag = "qt6gui-pdfalpha-$env:QT_VERSION-$env:O4W_QT_REL-r$env:GITHUB_RUN_NUMBER"
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item build/bin/Qt6Gui.dll, build/bin/Qt6Gui.pdb dist/
+          Copy-Item repo/qgis-pdf/patches/*.patch dist/
+          $orig = (Get-FileHash deps/qt6libs/apps/qt6/bin/Qt6Gui.dll -Algorithm SHA256).Hash.ToLower()
+          $new = (Get-FileHash dist/Qt6Gui.dll -Algorithm SHA256).Hash.ToLower()
+          $cl = (cl 2>&1 | Select-Object -First 1)
+          @"
+          Patched Qt6Gui.dll for OSGeo4W qt6-libs-$env:QT_VERSION-$env:O4W_QT_REL (QGIS 4.x, Windows x64)
+
+          Qt6Gui.dll (patched)  SHA-256 $new
+          Qt6Gui.dll (official) SHA-256 $orig   <- keep a copy of this one for rollback
+
+          Source: qtbase v$env:QT_VERSION + qgis-pdf/patches, commit $env:GITHUB_SHA
+          Compiler: $cl
+          OSGeo4W packages used:
+          $(Get-Content deps/o4w/osgeo4w-packages.txt, deps/qt6libs/osgeo4w-packages.txt | Out-String)
+          Install: close QGIS, back up <QGIS>\apps\qt6\bin\Qt6Gui.dll, copy this Qt6Gui.dll over it.
+          "@ | Set-Content -Encoding utf8 dist/BUILD-INFO.txt
+          Get-ChildItem dist -File | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
+            Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/BUILD-INFO.txt
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.tag }}
+          path: dist/*
+
+      - name: GitHub release
+        if: ${{ github.event_name == 'push' || inputs.release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          name: "Qt6Gui.dll ${{ env.QT_VERSION }}-${{ env.O4W_QT_REL }} – native semi-transparent PDF strokes (run ${{ github.run_number }})"
+          target_commitish: ${{ github.sha }}
+          body_path: dist/BUILD-INFO.txt
+          files: dist/*
