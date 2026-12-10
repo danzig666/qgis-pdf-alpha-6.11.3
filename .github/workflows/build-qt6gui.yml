@@ -27,7 +27,7 @@ on:
         type: boolean
         default: true
   push:
-    branches: [qgis-pdf-alpha]
+    branches: [dev]
     paths:
       - "qgis-pdf/patches/**"
       - "qgis-pdf/ci/**"

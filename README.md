@@ -5,8 +5,10 @@ Qt's PDF engine (`src/gui/painting/qpdf.cpp`) and a GitHub Actions workflow that
 builds a **drop-in replacement `Qt6Gui.dll`** for the OSGeo4W / QGIS 4.x
 installation. Nothing else in QGIS or Qt is changed. Only one DLL is swapped.
 
-Branch: `qgis-pdf-alpha`, based on the upstream tag `v6.11.3` (the Qt version in
-QGIS 4.4.0, OSGeo4W package `qt6-libs-6.11.3-1`).
+Branch: `dev` of this fork. The patch targets the upstream tag `v6.11.3` (the Qt version in
+QGIS 4.4.0, OSGeo4W package `qt6-libs-6.11.3-1`). The CI builds from that tag plus
+`qgis-pdf/patches/`; the `QPdfEngine: …` commit on `dev` is the same change applied
+(cleanly) to Qt's development branch, in case it is ever proposed upstream.
 
 ## The problem
 
@@ -187,7 +189,7 @@ These are the things that actually mattered. Read them before you use the DLL.
 5. uploads `Qt6Gui.dll`, `Qt6Gui.pdb`, the patch, `BUILD-INFO.txt` and
    `SHA256SUMS.txt` as an artifact and as a **GitHub release**.
 
-It runs on every push to `qgis-pdf-alpha` that touches the patch or CI files,
+It runs on every push to `dev` that touches the patch or CI files,
 and manually via *Actions → Build patched Qt6Gui.dll → Run workflow*.
 
 **When QGIS ships a new Qt:** look up the new package version, e.g.
@@ -198,7 +200,7 @@ new tag and refresh `qgis-pdf/patches/` with
 `git format-patch -1 <commit> -o qgis-pdf/patches`.
 
 The workflow file must be on the repository's default branch for the manual
-*Run workflow* button to appear. Pushes to `qgis-pdf-alpha` trigger it either
+*Run workflow* button to appear (here: `dev`). Pushes to `dev` trigger it either
 way.
 
 ### Locally
