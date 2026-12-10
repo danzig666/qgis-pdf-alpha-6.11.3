@@ -880,18 +880,16 @@ void QPdfEngine::drawPolygon(const QPointF *points, int pointCount, PolygonDrawM
 
 // Returns the effective stroke alpha (0..254) when the current pen can be
 // written as a native PDF stroke with a constant stroke alpha, or -1 when the
-// generic outline path must be used (patterned/gradient pens, cosmetic or
-// zero-width pens, pen combined with a brush, PDF/A-1b, opaque pens).
+// generic outline path must be used (patterned/gradient pens, PDF/A-1b,
+// opaque pens, which already take the simplePen path).
 static int qt_pdf_nativeStrokeAlpha(const QPdfEnginePrivate *d)
 {
-    if (!d->hasPen || d->hasBrush)
+    if (!d->hasPen)
         return -1;
     if (d->pdfVersion == QPdfEngine::Version_A1b)
         return -1;
     const QBrush penBrush = d->pen.brush();
     if (penBrush.style() != Qt::SolidPattern)
-        return -1;
-    if (d->stroker.cosmeticPen || d->pen.widthF() < 0.0001)
         return -1;
     const int alpha = qRound(penBrush.color().alpha() * d->opacity);
     if (alpha >= 255)
@@ -913,16 +911,27 @@ void QPdfEngine::drawPath (const QPainterPath &p)
         *d->currentPage << QPdf::generatePath(p, d->needsTransform ? d->stroker.matrix : QTransform(),
                                               d->hasBrush ? QPdf::FillAndStrokePath : QPdf::StrokePath);
     } else if (const int strokeAlpha = qt_pdf_nativeStrokeAlpha(d); strokeAlpha >= 0) {
-        // A solid, semi-transparent pen without a brush: emit a native PDF stroke
-        // with a constant stroke alpha (/CA) instead of filling the outline that
+        // A solid, semi-transparent pen: emit a native PDF stroke with a
+        // constant stroke alpha (/CA) instead of filling the outline that
         // QPdf::Stroker generates. A single "S" operator is composited as one
         // shape (ISO 32000-1, 11.7.4.4), so self-overlapping parts of the path
         // do not accumulate opacity (QTBUG-37101). Everything is wrapped in
         // q/Q, so neither the alpha nor the pen state leaks into later output.
+        //
+        // A brush is filled first, exactly as on the generic path below, so
+        // fill and stroke are composited separately, as before.
+        if (d->hasBrush)
+            *d->currentPage << QPdf::generatePath(p, d->stroker.matrix, QPdf::FillPath);
         if (strokeAlpha == 0)
             return;
         *d->currentPage << "q\n";
-        if (!d->stroker.matrix.isIdentity())
+        // Cosmetic pens (including zero-width hairlines, written as "0 w") have
+        // their width in device units: transform the path points instead of the
+        // CTM, as setupGraphicsState() does for opaque cosmetic pens.
+        QTransform pathMatrix;
+        if (d->stroker.cosmeticPen)
+            pathMatrix = d->stroker.matrix;
+        else if (!d->stroker.matrix.isIdentity())
             *d->currentPage << QPdf::generateMatrix(d->stroker.matrix);
         const int stateObject = d->addConstantAlphaObject(255, strokeAlpha);
         *d->currentPage << "/GState" << stateObject << "gs\n";
@@ -932,7 +941,7 @@ void QPdfEngine::drawPath (const QPainterPath &p)
         d->pen.setColor(opaqueColor);
         setPen();
         d->pen = savedPen;
-        *d->currentPage << QPdf::generatePath(p, QTransform(), QPdf::StrokePath);
+        *d->currentPage << QPdf::generatePath(p, pathMatrix, QPdf::StrokePath);
         *d->currentPage << "Q\n";
     } else {
         if (d->hasBrush)
