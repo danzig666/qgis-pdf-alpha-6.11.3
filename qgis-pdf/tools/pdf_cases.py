@@ -183,6 +183,68 @@ def case_transform_clip(name):
     p.end()
 
 
+def case_fill_and_stroke(name, opacity=1.0):
+    """Polygons with fill + semi-transparent (dashed) outline, overlapping."""
+    w = writer(name)
+    p = QPainter(w)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setOpacity(opacity)
+    specs = [
+        (QColor(255, 200, 0, 120), QColor(0, 0, 0, 160), False),   # both translucent
+        (QColor(0, 160, 255), QColor(200, 0, 0, 128), True),        # opaque fill, dashed pen
+        (QColor(0, 200, 0, 90), QColor(0, 0, 0, 255), False),       # opaque pen (old native)
+    ]
+    for i, (fill, line, dashed) in enumerate(specs):
+        p.setBrush(QBrush(fill))
+        pen = thick_pen(line, 5, dashed=dashed)
+        pen.setJoinStyle(Qt.PenJoinStyle.BevelJoin)
+        p.setPen(pen)
+        poly = QPainterPath()
+        x0, y0 = 60 + i * 90, 60 + i * 40
+        poly.moveTo(pt(x0), pt(y0)); poly.lineTo(pt(x0 + 160), pt(y0 + 10))
+        poly.lineTo(pt(x0 + 120), pt(y0 + 140)); poly.lineTo(pt(x0 + 10), pt(y0 + 110))
+        poly.closeSubpath()
+        p.drawPath(poly)
+    # drawRect / drawPolygon with brush + translucent pen, under rotation
+    p.translate(pt(300), pt(400)); p.rotate(15)
+    p.setBrush(QBrush(QColor(128, 0, 128, 100)))
+    p.setPen(thick_pen(QColor(0, 0, 0, 100), 3))
+    p.drawRect(QRectF(pt(-80), pt(-40), pt(160), pt(80)))
+    p.end()
+
+
+def case_cosmetic(name, width_px, alpha=128):
+    """Cosmetic pen (width in device px; 0 = hairline) under transforms."""
+    w = writer(name)
+    p = QPainter(w)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    for k, (sx, rot, dashed) in enumerate([(1, 0, False), (3, 0, True), (2, 25, True), (0.5, -10, False)]):
+        p.save()
+        p.translate(pt(100), pt(80 + k * 90))
+        p.rotate(rot)
+        p.scale(sx, sx)
+        pen = QPen(QColor(0, 0, 160, alpha))
+        pen.setCosmetic(True)
+        pen.setWidthF(width_px)
+        if dashed:
+            pen.setDashPattern([4, 2])
+        p.setPen(pen)
+        path = QPainterPath(); path.moveTo(0, 0)
+        for i in range(1, 60):
+            path.lineTo(pt(i * 6 / sx), pt(10 * math.sin(i / 4) / sx))
+        p.drawPath(path)
+        p.restore()
+    # several hairlines crossing in one path (self-overlap)
+    pen = QPen(QColor(160, 0, 0, alpha)); pen.setCosmetic(True); pen.setWidthF(width_px)
+    p.setPen(pen)
+    star = QPainterPath(); star.moveTo(pt(450), pt(100))
+    for i in range(1, 6):
+        a = i * 4 * math.pi / 5
+        star.lineTo(pt(450 + 60 * math.sin(a)), pt(160 - 60 * math.cos(a)))
+    p.drawPath(star)
+    p.end()
+
+
 CASES = [
     ("01_repro_alpha242", lambda n: case_repro(n, 242)),
     ("02_repro_alpha255", lambda n: case_repro(n, 255)),
@@ -194,6 +256,11 @@ CASES = [
     ("08_overlaps_pdfa1b", lambda n: case_overlaps(n, pdfa=True)),
     ("09_state_switch", case_state_switch),
     ("10_transform_clip", case_transform_clip),
+    ("11_fill_and_stroke", lambda n: case_fill_and_stroke(n)),
+    ("12_fill_and_stroke_opacity07", lambda n: case_fill_and_stroke(n, 0.7)),
+    ("13_cosmetic_3px", lambda n: case_cosmetic(n, 3)),
+    ("14_hairline_0", lambda n: case_cosmetic(n, 0)),
+    ("15_hairline_0_opaque", lambda n: case_cosmetic(n, 0, 255)),
 ]
 
 print("qVersion", qVersion())

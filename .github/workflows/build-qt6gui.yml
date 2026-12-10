@@ -132,7 +132,7 @@ jobs:
           Copy-Item repo/qgis-pdf/patches/*.patch dist/
           $orig = (Get-FileHash deps/qt6libs/apps/qt6/bin/Qt6Gui.dll -Algorithm SHA256).Hash.ToLower()
           $new = (Get-FileHash dist/Qt6Gui.dll -Algorithm SHA256).Hash.ToLower()
-          $cl = (cl 2>&1 | Select-Object -First 1)
+          $cl = (cl 2>&1 | Select-String "Version" | Select-Object -First 1).ToString().Trim()
           @"
           Patched Qt6Gui.dll for OSGeo4W qt6-libs-$env:QT_VERSION-$env:O4W_QT_REL (QGIS 4.x, Windows x64)
 
