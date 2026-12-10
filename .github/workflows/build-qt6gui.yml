@@ -31,6 +31,7 @@ on:
     paths:
       - "qgis-pdf/patches/**"
       - "qgis-pdf/ci/**"
+      - "qgis-pdf/CHANGELOG.md"
       - ".github/workflows/build-qt6gui.yml"
 
 permissions:
@@ -148,6 +149,11 @@ jobs:
           Get-ChildItem dist -File | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
             Set-Content -Encoding ascii dist/SHA256SUMS.txt
           Get-Content dist/BUILD-INFO.txt
+          # Release description: newest CHANGELOG section (bullet list) + build info
+          $changelog = Get-Content repo/qgis-pdf/CHANGELOG.md -Raw -Encoding utf8
+          $sections = [regex]::Split($changelog, '(?m)^(?=## )') | Where-Object { $_ -match '^## ' }
+          $notes = "$($sections[0].Trim())`n`n---`n`n### Build`n`n" + '```' + "`n" + (Get-Content dist/BUILD-INFO.txt -Raw -Encoding utf8) + '```'
+          Set-Content -Encoding utf8 release-notes.md $notes
           "tag=$tag" >> $env:GITHUB_OUTPUT
 
       - name: Upload artifact
@@ -163,5 +169,5 @@ jobs:
           tag_name: ${{ steps.pkg.outputs.tag }}
           name: "Qt6Gui.dll ${{ env.QT_VERSION }}-${{ env.O4W_QT_REL }} – native semi-transparent PDF strokes (run ${{ github.run_number }})"
           target_commitish: ${{ github.sha }}
-          body_path: dist/BUILD-INFO.txt
+          body_path: release-notes.md
           files: dist/*
